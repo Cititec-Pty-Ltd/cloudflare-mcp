@@ -2,10 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runWithToken } from '../client.js';
 import { dispatchToolCall } from '../tools/index.js';
 import {
+  ZONE_CACHE_MAX_ENTRIES,
   ZONE_CACHE_TTL_MS,
   clearZoneCache,
   credentialKey,
   forgetZone,
+  newZoneCacheScope,
+  rememberZone,
   zoneCacheKeys,
   zoneCacheSize,
 } from '../tools/zone-cache.js';
@@ -96,6 +99,24 @@ describe('zone name -> ID cache', () => {
     fetchMock.mockResolvedValueOnce(ok([ZONE])).mockResolvedValueOnce(settings());
     jsonOf(await call('cloudflare_get_zone_settings', { zone: 'example.com.au' }));
     expect(methods().filter((m) => m.includes('name='))).toHaveLength(3);
+  });
+
+  it('drops expired entries on a later insert, without a lookup of their key', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const scope = newZoneCacheScope(TOKEN);
+    for (let i = 0; i < 1000; i++) rememberZone(scope, `zone${i}.example.com`, ZONE_ID);
+    expect(zoneCacheSize()).toBe(1000);
+    vi.setSystemTime(Date.now() + ZONE_CACHE_TTL_MS + 60_000);
+    rememberZone(scope, 'new.example.com', ZONE_ID);
+    expect(zoneCacheSize()).toBe(1);
+  });
+
+  it('keeps at most ZONE_CACHE_MAX_ENTRIES, dropping the oldest', () => {
+    const scope = newZoneCacheScope(TOKEN);
+    for (let i = 0; i <= ZONE_CACHE_MAX_ENTRIES; i++) rememberZone(scope, `zone${i}.example.com`, ZONE_ID);
+    expect(zoneCacheSize()).toBe(ZONE_CACHE_MAX_ENTRIES);
+    expect(zoneCacheKeys().some((k) => k.endsWith('|zone0.example.com'))).toBe(false);
+    expect(zoneCacheKeys().some((k) => k.endsWith(`|zone${ZONE_CACHE_MAX_ENTRIES}.example.com`))).toBe(true);
   });
 
   it('a listing fills the cache', async () => {

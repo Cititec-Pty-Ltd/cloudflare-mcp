@@ -27,7 +27,30 @@ interface Entry {
   settled?: string;
 }
 
+/** Most entries kept; past this the oldest are dropped, so memory stays bounded whatever the zones and tokens seen. */
+export const ZONE_CACHE_MAX_ENTRIES = 5_000;
+
+/** How often an insert also sweeps out expired entries. */
+const SWEEP_EVERY_MS = 60 * 1000;
+
 const cache = new Map<string, Entry>();
+let nextSweep = 0;
+
+/** Adds an entry, first dropping expired ones (at most once a minute) and, past the cap, the oldest. */
+function store(key: string, entry: Entry): void {
+  const now = Date.now();
+  if (now >= nextSweep) {
+    nextSweep = now + SWEEP_EVERY_MS;
+    for (const [k, e] of cache) if (e.expires <= now) cache.delete(k);
+  }
+  cache.delete(key); // re-inserted at the end: Map order is insertion order, oldest first
+  while (cache.size >= ZONE_CACHE_MAX_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+  cache.set(key, entry);
+}
 
 /** Identifies a credential without keeping the token. */
 export function credentialKey(token: string): string {
@@ -65,7 +88,7 @@ function cached(scope: ZoneCacheScope, name: string, key: string, load: () => Pr
   }
   const value = load();
   const entry: Entry = { expires: Date.now() + ZONE_CACHE_TTL_MS, value };
-  cache.set(key, entry);
+  store(key, entry);
   value.then(
     (id) => {
       entry.settled = id;
@@ -103,7 +126,7 @@ export function rememberZone(scope: ZoneCacheScope, name: string, id: string): v
   if (!name || !id) return;
   const key = nameKey(scope.cred, name);
   if (fresh(key) && cache.get(key)?.settled === undefined) return; // a lookup is in flight; let it finish
-  cache.set(key, { expires: Date.now() + ZONE_CACHE_TTL_MS, value: Promise.resolve(id), settled: id });
+  store(key, { expires: Date.now() + ZONE_CACHE_TTL_MS, value: Promise.resolve(id), settled: id });
 }
 
 /** Drops everything cached for a zone name under one credential (zone created or deleted, or found stale). */
@@ -122,6 +145,7 @@ export function forgetHits(scope: ZoneCacheScope): void {
 /** Empties the cache. For tests. */
 export function clearZoneCache(): void {
   cache.clear();
+  nextSweep = 0;
 }
 
 /** Entries held. For tests. */
