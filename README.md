@@ -17,7 +17,7 @@ The token is sent only to `https://api.cloudflare.com/client/v4`, as a `Bearer` 
 
 ## Tools
 
-Results keep the useful fields only, and every result is capped at 60,000 characters. Where a tool takes `zone`, it accepts the zone name (`example.com.au`) or its ID; by name it costs one extra request to look the ID up.
+Results keep the useful fields only, and every result is capped at 60,000 characters. Where a tool takes `zone`, it accepts the zone name (`example.com.au`) or its ID; by name it costs one extra request to look the ID up, at most once an hour per zone (see [Errors and rate limits](#errors-and-rate-limits)).
 
 ### Read tools
 
@@ -106,6 +106,8 @@ Cloudflare allows **1,200 requests per 5 minutes per user** (dashboard and API t
 - otherwise the tool returns `rate_limited` with `retry_after_seconds` (`Retry-After`, or 300 when Cloudflare gives none).
 
 Most tools make one request; a zone given by name adds one; `cloudflare_get_ssl_status` makes two; writes make two (zone check, change) and record updates and deletes three (zone check, record check, change). `cloudflare_create_zone` makes one (two without `account_id`: the account lookup), plus one read after a "zone already exists" error; `cloudflare_import_dns_records` makes two (zone lookup, import). The Cititec MCP host also limits calls for everyone together, from these figures.
+
+These are the most a call makes: zone lookups are cached. A zone name's ID, and a write's zone check, are kept for **1 hour** per API token (keyed by a SHA-256 of the token, never the token) and lower-cased zone name, so repeat calls on the same zone skip that request. Only successes are kept (a zone that was not found is looked up again next time), calls at the same moment share one lookup, `cloudflare_list_zones` adds the zones it returns, and `cloudflare_create_zone` drops the entry for its name. A zone ID is never reused, so a stale entry can only make a request fail with 404 or 403: the entry is then dropped and, if the call has not sent its change, the call runs once more with a fresh lookup (a read always; a write only when it failed before its change). A change is never repeated.
 
 ## Development
 

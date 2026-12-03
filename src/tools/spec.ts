@@ -3,6 +3,8 @@ import { cfRequest, getToken, scrub } from '../client.js';
 import type { Envelope, Method } from '../client.js';
 import { CloudflareApiError, CloudflareAuthError, CloudflareRateLimitError } from '../types.js';
 import type { CallToolResult } from './types.js';
+import { forgetHits, newZoneCacheScope } from './zone-cache.js';
+import type { ZoneCacheScope } from './zone-cache.js';
 import {
   InputError,
   MismatchError,
@@ -56,6 +58,8 @@ export interface Api {
   graphql(query: string, variables: Record<string, unknown>): Promise<Envelope>;
   /** The one change a write tool makes. Never retried. Throws for read tools. */
   change(method: Exclude<Method, 'GET'>, path: string, body?: unknown): Promise<Envelope>;
+  /** The zone lookup cache for this call's credential (zone.ts uses it). Absent: no caching. */
+  readonly zoneCache?: ZoneCacheScope;
 }
 
 export interface ToolSpec {
@@ -186,18 +190,59 @@ export function parseArgs(spec: ToolSpec, args: Record<string, unknown>): Record
   return out;
 }
 
-function makeApi(token: string, kind: ToolKind): Api {
+function makeApi(token: string, kind: ToolKind, zoneCache: ZoneCacheScope, onChange: () => void): Api {
   let changes = 0;
   return {
+    zoneCache,
     get: (path, query) => cfRequest(token, 'GET', path, { query, replaySafe: true }),
     graphql: (query, variables) => cfRequest(token, 'POST', '/graphql', { body: { query, variables }, replaySafe: true }),
     change: (method, path, body) => {
       if (kind !== 'write') throw new Error('internal: a read tool tried to make a change');
       // One change per approved proposal: what the approver saw is all that is sent.
       if (++changes > 1) throw new Error('internal: a write tool tried to make a second change');
+      // Marked before sending: once a change may have reached Cloudflare, the call is never run again.
+      onChange();
       return cfRequest(token, method, path, { body, replaySafe: false });
     },
   };
+}
+
+/**
+ * A 404, or a 403, can mean a cached zone ID is stale (the zone was deleted, or
+ * moved out of the token's reach).
+ */
+function mayBeStaleZone(err: unknown): boolean {
+  return (
+    (err instanceof CloudflareApiError && err.httpStatus === 404) ||
+    (err instanceof CloudflareAuthError && err.httpStatus === 403)
+  );
+}
+
+/**
+ * Runs the tool. If it fails with a 404 or 403 after using a cached zone
+ * lookup, those cache entries are dropped. The call is then run once more
+ * (looking the zone up again) only if no change was sent: always for a read,
+ * and for a write only when it failed before its one change (for example in
+ * the record check). A change that may have reached Cloudflare is never repeated.
+ */
+async function runWithZoneCache(spec: ToolSpec, parsed: Record<string, unknown>, token: string): Promise<unknown> {
+  const scope = newZoneCacheScope(token);
+  let changeSent = false;
+  const attempt = () =>
+    spec.run(
+      parsed,
+      makeApi(token, spec.kind, scope, () => {
+        changeSent = true;
+      })
+    );
+  try {
+    return await attempt();
+  } catch (err) {
+    if (scope.hits.size === 0 || !mayBeStaleZone(err)) throw err;
+    forgetHits(scope);
+    if (changeSent) throw err;
+    return attempt();
+  }
 }
 
 export async function runSpec(spec: ToolSpec, args: Record<string, unknown>): Promise<CallToolResult> {
@@ -205,7 +250,7 @@ export async function runSpec(spec: ToolSpec, args: Record<string, unknown>): Pr
   if (!token) return missingTokenResult();
   try {
     const parsed = parseArgs(spec, args);
-    const out = await spec.run(parsed, makeApi(token, spec.kind));
+    const out = await runWithZoneCache(spec, parsed, token);
     return textResult(redactSecrets(out));
   } catch (err) {
     const message = scrub((err as Error).message, token);
