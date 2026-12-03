@@ -3,7 +3,7 @@ import type { Api, ParamSpec, ToolSpec } from './spec.js';
 import { ID32, InputError, MismatchError, asList, isIpv4, isIpv6, pick, toRecordName } from './shared.js';
 import { parseBindZone } from './bind.js';
 import { recordSummary } from './read.js';
-import { ZONE, ZONE_ID, ZONE_NAME, resolveZone, verifyZone } from './zone.js';
+import { ZONE, ZONE_ID, ZONE_NAME, forgetZoneName, rememberZones, verifyZone, zoneIdAndName } from './zone.js';
 
 // Write tools. On the MCP host each call is a proposal that an administrator
 // approves before it runs. Every write on an existing zone takes zone_id AND
@@ -157,9 +157,12 @@ export const WRITE_SPECS: ToolSpec[] = [
       const account = await accountForNewZone(api, a.account_id as string | undefined);
       const body = { name, account: { id: account.id }, type: 'full', ...(a.jump_start === true ? { jump_start: true } : {}) };
       let result: unknown;
+      // Whatever happens, nothing cached for this name under this token is kept: the zone may now exist.
+      forgetZoneName(api, name);
       try {
         ({ result } = await api.change('POST', '/zones', body));
       } catch (err) {
+        forgetZoneName(api, name);
         if (err instanceof CloudflareApiError && err.codes.includes(ZONE_EXISTS)) {
           throw new CloudflareApiError(
             `A Cloudflare zone named ${name} already exists, so nothing was created. ${await existingZoneNote(api, name)}`,
@@ -170,6 +173,8 @@ export const WRITE_SPECS: ToolSpec[] = [
         throw err;
       }
       const z = (result ?? {}) as Record<string, unknown>;
+      forgetZoneName(api, name);
+      rememberZones(api, [z]);
       const nameServers = Array.isArray(z.name_servers) ? (z.name_servers as unknown[]).map(String) : [];
       const zoneAccount = z.account as Record<string, unknown> | undefined;
       return {
@@ -266,8 +271,8 @@ export const WRITE_SPECS: ToolSpec[] = [
       if (!ID32.test(a.zone as string)) parseBindZone(a.zone_file as string, a.zone as string);
     },
     run: async (a, api) => {
-      const z = await resolveZone(api, a.zone as string);
-      const zoneName = z.name.toLowerCase();
+      const z = await zoneIdAndName(api, a.zone as string);
+      const zoneName = z.name;
       const parsed = parseBindZone(a.zone_file as string, zoneName);
       const proxied = a.proxied === true;
       const form = new FormData();

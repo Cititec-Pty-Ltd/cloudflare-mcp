@@ -10,6 +10,7 @@ import {
 import { API_BASE, runWithToken } from '../client.js';
 import { redactSecrets, toRecordName } from '../tools/shared.js';
 import { ACCOUNT_ID, RECORD_ID, ZONE, ZONE_ID, fail, jsonOf, ok, textOf } from './test-helpers.js';
+import { clearZoneCache } from '../tools/zone-cache.js';
 
 const TOKEN = 'SECRET-TOKEN-abcdef0123456789';
 const fetchMock = vi.fn();
@@ -17,6 +18,7 @@ const fetchMock = vi.fn();
 beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
   fetchMock.mockReset();
+  clearZoneCache();
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -438,6 +440,7 @@ describe('write tools', () => {
     fetchMock.mockResolvedValueOnce(ok(ZONE)).mockResolvedValueOnce(ok(RECORD));
     await call('cloudflare_create_dns_record', { ...W, type: 'MX', name: '@', content: 'mail.example.net', priority: 10 });
     expect(sent(1).body).toEqual({ type: 'MX', name: 'example.com.au', content: 'mail.example.net', ttl: 1, priority: 10 });
+    clearZoneCache(); // each call checks the zone afresh here; the cache has its own tests
     fetchMock.mockResolvedValueOnce(ok(ZONE)).mockResolvedValueOnce(ok(RECORD));
     await call('cloudflare_create_dns_record', { ...W, type: 'TXT', name: '_dmarc', content: 'v=DMARC1; p=none', comment: 'ticket 123' });
     expect(sent(3).body).toEqual({ type: 'TXT', name: '_dmarc.example.com.au', content: 'v=DMARC1; p=none', ttl: 1, comment: 'ticket 123' });
@@ -495,6 +498,7 @@ describe('write tools', () => {
     expect(sent(2).body).toEqual({ comment: '' });
 
     fetchMock.mockReset();
+    clearZoneCache(); // each call checks the zone afresh here; the cache has its own tests
     fetchMock
       .mockResolvedValueOnce(ok(ZONE))
       .mockResolvedValueOnce(ok({ ...RECORD, comment: 'old note' }))
@@ -513,6 +517,7 @@ describe('write tools', () => {
     fetchMock.mockResolvedValueOnce(ok(ZONE)).mockResolvedValueOnce(ok(RECORD));
     const res = await call('cloudflare_update_dns_record', { ...W, record_id: RECORD_ID, current_name: 'mail', content: '192.0.2.20' });
     expect(textOf(res)).toMatch(/is www.example.com.au, not mail.example.com.au/);
+    clearZoneCache(); // each call checks the zone afresh here; the cache has its own tests
     fetchMock.mockResolvedValueOnce(ok(ZONE)).mockResolvedValueOnce(ok(RECORD));
     const res2 = await call('cloudflare_update_dns_record', { ...W, record_id: RECORD_ID, current_name: 'www', content: 'host.example.net' });
     expect(textOf(res2)).toMatch(/IPv4/);
@@ -528,6 +533,7 @@ describe('write tools', () => {
     expect(out).toMatchObject({ deleted: true, record: { content: '192.0.2.10' } });
 
     fetchMock.mockReset();
+    clearZoneCache(); // each call checks the zone afresh here; the cache has its own tests
     fetchMock.mockResolvedValueOnce(ok(ZONE)).mockResolvedValueOnce(ok(RECORD));
     const res = await call('cloudflare_delete_dns_record', { ...W, record_id: RECORD_ID, name: 'www', type: 'CNAME' });
     expect(textOf(res)).toMatch(/is A www.example.com.au, not CNAME www.example.com.au/);
@@ -559,6 +565,7 @@ describe('write tools', () => {
     ];
     for (const [tool, args, setting, value] of cases) {
       fetchMock.mockReset();
+      clearZoneCache(); // each call checks the zone afresh here; the cache has its own tests
       fetchMock.mockResolvedValueOnce(ok(ZONE)).mockResolvedValueOnce(ok({ id: setting, value, modified_on: 'now' }));
       const out = jsonOf(await call(tool, { ...W, ...args }));
       expect(methods()[1]).toBe(`PATCH /client/v4/zones/${ZONE_ID}/settings/${setting}`);
@@ -765,10 +772,12 @@ describe('write tools', () => {
     expect((await importBody(1)).file).toBe(
       'www 300 IN A 192.0.2.1\nmail 86400 IN A 192.0.2.2\nmail.example.com.au.  IN AAAA 2001:db8::2\nftp IN A 192.0.2.3\n'
     );
-    fetchMock.mockResolvedValueOnce(ok([ZONE])).mockResolvedValueOnce(ok({ recs_added: 1, total_records_parsed: 1 }));
+    // The zone ID is cached from the first call, so the second sends only the import.
+    fetchMock.mockResolvedValueOnce(ok({ recs_added: 1, total_records_parsed: 1 }));
     const withDefault = '$TTL 3600\n@ 86400 IN NS ns1.example.net.\nmail IN A 192.0.2.2\n';
     await call('cloudflare_import_dns_records', { zone: 'example.com.au', zone_file: withDefault });
-    expect((await importBody(3)).file).toBe('$TTL 3600\nmail IN A 192.0.2.2\n');
+    expect(methods()).toHaveLength(3);
+    expect((await importBody(2)).file).toBe('$TTL 3600\nmail IN A 192.0.2.2\n');
   });
 
   it('import treats an escaped parenthesis as a literal, not a grouping', async () => {

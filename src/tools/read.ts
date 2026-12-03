@@ -1,7 +1,7 @@
 import { CloudflareApiError } from '../types.js';
 import type { ParamSpec, ToolSpec } from './spec.js';
 import { InputError, asList, pick, toRecordName } from './shared.js';
-import { ZONE, resolveZone, zoneIdOf, zoneSummary } from './zone.js';
+import { ZONE, rememberZones, resolveZone, zoneIdAndName, zoneIdOf, zoneSummary } from './zone.js';
 
 // Read tools: GET requests (and one GraphQL analytics query) that change
 // nothing. On the MCP host they go in read_tools. Results keep listed fields
@@ -136,7 +136,10 @@ export const READ_SPECS: ToolSpec[] = [
         page: (a.page as number) ?? 1,
         per_page: (a.per_page as number) ?? 50,
       });
-      return { ...paging(result_info), zones: asList(result).map(zoneSummary) };
+      const zones = asList(result);
+      // A listing only adds to the zone cache: a zone missing from one page or filter is not gone.
+      rememberZones(api, zones);
+      return { ...paging(result_info), zones: zones.map(zoneSummary) };
     },
   },
   {
@@ -181,7 +184,7 @@ export const READ_SPECS: ToolSpec[] = [
       let zoneId: string;
       let name: string | undefined;
       if (a.name !== undefined) {
-        const z = await resolveZone(api, a.zone as string);
+        const z = await zoneIdAndName(api, a.zone as string);
         zoneId = z.id;
         name = toRecordName(a.name, z.name, 'name');
       } else {
