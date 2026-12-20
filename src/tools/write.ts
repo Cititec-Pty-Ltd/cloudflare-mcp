@@ -199,8 +199,11 @@ export const WRITE_SPECS: ToolSpec[] = [
   {
     name: 'cloudflare_create_dns_record',
     kind: 'write',
+    destructive: true,
     description:
       'Create a DNS record (A, AAAA, CNAME, MX, TXT or NS) in a zone. name may be "@", "www" or the full name. ' +
+      'CAN CAUSE AN OUTAGE: the record is live at once, so a record added beside existing ones for the same name (a second A ' +
+      'record, another MX, an NS that delegates a subdomain) changes where that name\'s website or email goes. ' +
       'Proposal: an administrator approves it before it runs.',
     params: {
       zone_id: ZONE_ID,
@@ -243,8 +246,11 @@ export const WRITE_SPECS: ToolSpec[] = [
   {
     name: 'cloudflare_import_dns_records',
     kind: 'write',
+    destructive: true,
     description:
       'Import DNS records into a zone from a BIND zone file (as exported by another DNS provider), in one change. ' +
+      'CAN CAUSE AN OUTAGE: on a live zone every imported record is live at once, and there is no single undo (each record ' +
+      'has to be deleted one at a time). ' +
       'The text is checked first: anything that is not a BIND zone file is refused (convert it to BIND format first), ' +
       'every record must be in the zone, and SOA and the apex NS records are left out (Cloudflare manages them). It only ' +
       'adds records, never deletes or changes existing ones, but importing the same records twice can create duplicates: ' +
@@ -303,9 +309,12 @@ export const WRITE_SPECS: ToolSpec[] = [
   {
     name: 'cloudflare_update_dns_record',
     kind: 'write',
+    destructive: true,
     description:
       'Change a DNS record: its content, name, TTL, proxied, MX priority or comment (not its type). current_name must be the ' +
-      'record\'s name now; it is checked first. Proposal: an administrator approves it before it runs.',
+      'record\'s name now; it is checked first. CAN CAUSE AN OUTAGE: the old value is replaced at once, so a wrong content, ' +
+      'name or proxied setting takes whatever uses the record (website, email) offline. The record before the change is ' +
+      'returned so it can be put back. Proposal: an administrator approves it before it runs.',
     params: {
       zone_id: ZONE_ID,
       zone_name: ZONE_NAME,
@@ -446,33 +455,49 @@ export const WRITE_SPECS: ToolSpec[] = [
   {
     name: 'cloudflare_set_ssl_mode',
     kind: 'write',
+    destructive: true,
     description:
       'Set a zone\'s SSL/TLS encryption mode: off, flexible (HTTPS to visitors, HTTP to the origin), full (HTTPS to the ' +
-      'origin, any certificate) or strict (HTTPS to the origin with a valid certificate). Proposal: an administrator approves it before it runs.',
+      'origin, any certificate) or strict (HTTPS to the origin with a valid certificate). WEAKENS SECURITY when the mode is ' +
+      'off (no HTTPS at all: the site is served unencrypted) or flexible (traffic between Cloudflare and the origin is ' +
+      'unencrypted): use those only when someone has asked for exactly that. Any change of mode CAN CAUSE AN OUTAGE when the ' +
+      'origin does not match it (strict without a valid origin certificate gives errors; flexible on an origin that ' +
+      'redirects to HTTPS gives a redirect loop). Proposal: an administrator approves it before it runs.',
     params: {
       zone_id: ZONE_ID,
       zone_name: ZONE_NAME,
-      mode: { type: 'string', required: true, enum: ['off', 'flexible', 'full', 'strict'], description: 'The new mode.' },
+      mode: {
+        type: 'string',
+        required: true,
+        enum: ['off', 'flexible', 'full', 'strict'],
+        description: 'The new mode. off and flexible weaken security (unencrypted traffic).',
+      },
     },
     run: (a, api) => setSetting(api, a, 'ssl', a.mode as string),
   },
   {
     name: 'cloudflare_set_always_use_https',
     kind: 'write',
+    destructive: true,
     description:
-      'Turn Always Use HTTPS on or off for a zone (redirects every http:// request to https://). Proposal: an administrator approves it before it runs.',
+      'Turn Always Use HTTPS on or off for a zone (redirects every http:// request to https://). WEAKENS SECURITY when ' +
+      'enabled is false: http:// requests are then served unencrypted instead of being redirected. Turning it on is the ' +
+      'safe direction (it can still break an origin that only answers on http:// when the SSL mode is off). Proposal: an administrator approves it before it runs.',
     params: {
       zone_id: ZONE_ID,
       zone_name: ZONE_NAME,
-      enabled: { type: 'boolean', required: true, description: 'true = on, false = off.' },
+      enabled: { type: 'boolean', required: true, description: 'true = on, false = off (off weakens security: http:// is served unencrypted).' },
     },
     run: (a, api) => setSetting(api, a, 'always_use_https', a.enabled === true ? 'on' : 'off'),
   },
   {
     name: 'cloudflare_set_development_mode',
     kind: 'write',
+    destructive: true,
     description:
       'Turn development mode on or off for a zone (bypasses Cloudflare\'s cache; turns itself off after 3 hours). ' +
+      'CAN CAUSE AN OUTAGE when enabled is true: every request then goes to the origin, which can overload it, as with ' +
+      'cloudflare_purge_cache_everything. Turning it off is safe. ' +
       'Proposal: an administrator approves it before it runs.',
     params: {
       zone_id: ZONE_ID,
