@@ -92,12 +92,42 @@ describe('tool table', () => {
       'cloudflare_set_always_use_https',
       'cloudflare_set_development_mode',
     ]);
-    expect(DESTRUCTIVE_TOOL_NAMES).toEqual(['cloudflare_delete_dns_record', 'cloudflare_purge_cache_everything']);
+    // Destructive: can cause an outage or weaken security. Only adding a zone that is not live yet
+    // and purging named URLs are not.
+    expect(DESTRUCTIVE_TOOL_NAMES).toEqual([
+      'cloudflare_create_dns_record',
+      'cloudflare_import_dns_records',
+      'cloudflare_update_dns_record',
+      'cloudflare_delete_dns_record',
+      'cloudflare_purge_cache_everything',
+      'cloudflare_set_ssl_mode',
+      'cloudflare_set_always_use_https',
+      'cloudflare_set_development_mode',
+    ]);
+    expect(WRITE_TOOL_NAMES.filter((n) => !DESTRUCTIVE_TOOL_NAMES.includes(n))).toEqual(['cloudflare_create_zone', 'cloudflare_purge_cache_urls']);
     for (const t of ALL_TOOLS) {
       const props = Object.keys((t.inputSchema as { properties: object }).properties);
       expect(props.some((p) => /path|method|url$|endpoint|body/.test(p)), t.name).toBe(false);
       expect((t.inputSchema as unknown as { additionalProperties: boolean }).additionalProperties).toBe(false);
     }
+  });
+
+  it('a destructive tool says what is at risk, and for which values when only some are risky', () => {
+    const text = (name: string) => ALL_TOOLS.find((t) => t.name === name)!.description ?? '';
+    for (const name of DESTRUCTIVE_TOOL_NAMES) expect(text(name), name).toMatch(/DESTRUCTIVE|CAN CAUSE AN OUTAGE|WEAKENS SECURITY/);
+    for (const name of WRITE_TOOL_NAMES.filter((n) => !DESTRUCTIVE_TOOL_NAMES.includes(n))) {
+      expect(text(name), name).not.toMatch(/DESTRUCTIVE|CAN CAUSE AN OUTAGE|WEAKENS SECURITY/);
+    }
+    // The annotation is per tool: the description names the risky values.
+    expect(text('cloudflare_set_ssl_mode')).toMatch(/WEAKENS SECURITY when the mode is off .* or flexible/);
+    expect(text('cloudflare_set_always_use_https')).toMatch(/WEAKENS SECURITY when enabled is false/);
+    expect(text('cloudflare_set_development_mode')).toMatch(/CAN CAUSE AN OUTAGE when enabled is true/);
+    const props = (name: string) =>
+      (ALL_TOOLS.find((t) => t.name === name)!.inputSchema as unknown as { properties: Record<string, { description: string }> }).properties;
+    expect(props('cloudflare_set_ssl_mode').mode.description).toMatch(/off and flexible weaken security/);
+    expect(props('cloudflare_set_always_use_https').enabled.description).toMatch(/off weakens security/);
+    // A read is never destructive.
+    for (const t of ALL_TOOLS.filter((x) => x.annotations?.readOnlyHint)) expect(t.annotations?.destructiveHint, t.name).toBe(false);
   });
 
   it('annotations match the kind', () => {

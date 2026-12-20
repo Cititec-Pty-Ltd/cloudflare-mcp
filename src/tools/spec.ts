@@ -66,7 +66,12 @@ export interface ToolSpec {
   name: string;
   description: string;
   kind: ToolKind;
-  /** Deletes something or cannot be undone simply (delete a record, purge everything): the host may gate these further. */
+  /**
+   * Can cause an outage or weaken security: deletes something, cannot be undone simply, changes
+   * where a name resolves, or can turn HTTPS protection down. Becomes destructiveHint, which the
+   * approver's card shows; the host may gate these further. The annotation is per tool, so a tool
+   * that is only risky for some values says which in its description.
+   */
   destructive?: boolean;
   params: Record<string, ParamSpec>;
   /** Extra checks across parameters (after conversion). */

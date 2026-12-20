@@ -15,7 +15,7 @@ export const READ_TOOL_NAMES: readonly string[] = ALL_SPECS.filter((s) => s.kind
 /** For the MCP host's `write_tools`: every call is an approval-gated proposal. */
 export const WRITE_TOOL_NAMES: readonly string[] = ALL_SPECS.filter((s) => s.kind === 'write').map((s) => s.name);
 
-/** Writes that delete something or cannot simply be undone (destructiveHint: true). */
+/** Writes that can cause an outage or weaken security (destructiveHint: true). */
 export const DESTRUCTIVE_TOOL_NAMES: readonly string[] = ALL_SPECS.filter((s) => s.kind === 'write' && s.destructive).map(
   (s) => s.name
 );
